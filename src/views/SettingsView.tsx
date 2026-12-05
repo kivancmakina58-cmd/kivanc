@@ -1,0 +1,987 @@
+import { useEffect, useState } from 'react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  ShieldCheck,
+  UserPlus,
+  Info,
+  Percent,
+  Check,
+  Save,
+} from 'lucide-react';
+import { ConfirmDialog, ModalDrawer } from '../components/ModalDrawer';
+import {
+  deleteSubUserGrant,
+  saveSubUserGrant,
+} from '../lib/firestoreActions';
+import {
+  ALL_NAV_TABS,
+  FIELD_LIMITS,
+  REPORT_SUBPAGES,
+  SUBUSER_ROLE_PRESETS,
+  type NavTab,
+  type ReportSubPageId,
+  type SubUserGrant,
+  type SubUserStatus,
+} from '../types/finance';
+
+interface SettingsViewProps {
+  ownerId: string;
+  userEmail: string;
+  isMainOwner: boolean;
+  grants: SubUserGrant[];
+  mainOwnerIdPrefix: string;
+  onChangeMainOwnerIdPrefix: (val: string) => Promise<string> | string;
+  provisionalTaxRate: number;
+  onChangeProvisionalTaxRate: (rate: number) => void;
+  enabledVatRates: number[];
+  defaultVatRate: number;
+  onChangeEnabledVatRates: (rates: number[]) => void;
+  onChangeDefaultVatRate: (rate: number) => void;
+  onToast?: (msg: string) => void;
+}
+
+const ASSIGNABLE_TABS = ALL_NAV_TABS.filter((t) => t.id !== 'settings');
+const ALL_REPORT_IDS: ReportSubPageId[] = REPORT_SUBPAGES.map((r) => r.id);
+const STANDARD_VAT_RATES = [0, 1, 8, 10, 18, 20];
+
+export function SettingsView({
+  ownerId,
+  userEmail,
+  isMainOwner,
+  grants,
+  mainOwnerIdPrefix,
+  onChangeMainOwnerIdPrefix,
+  provisionalTaxRate,
+  onChangeProvisionalTaxRate,
+  enabledVatRates,
+  defaultVatRate,
+  onChangeEnabledVatRates,
+  onChangeDefaultVatRate,
+  onToast,
+}: SettingsViewProps) {
+  const [customVatInput, setCustomVatInput] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingGrant, setEditingGrant] = useState<SubUserGrant | null>(null);
+  const [email, setEmail] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [roleTitle, setRoleTitle] = useState('Ön Muhasebe');
+  const [idPrefix, setIdPrefix] = useState('');
+  const [status, setStatus] = useState<SubUserStatus>('active');
+  const [allowedTabs, setAllowedTabs] = useState<NavTab[]>([
+    'data_entry',
+    'chart_of_accounts',
+    'machines',
+  ]);
+  const [allowedReports, setAllowedReports] = useState<ReportSubPageId[]>([
+    ...ALL_REPORT_IDS,
+  ]);
+  const [canCreate, setCanCreate] = useState(true);
+  const [canEdit, setCanEdit] = useState(true);
+  const [canDelete, setCanDelete] = useState(false);
+  const [canExportPdf, setCanExportPdf] = useState(true);
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const [confirmDelete, setConfirmDelete] = useState<SubUserGrant | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [draftOwnerIdPrefix, setDraftOwnerIdPrefix] = useState(mainOwnerIdPrefix);
+  const [savingOwnerPrefix, setSavingOwnerPrefix] = useState(false);
+
+  useEffect(() => {
+    setDraftOwnerIdPrefix(mainOwnerIdPrefix);
+  }, [mainOwnerIdPrefix]);
+
+  async function saveOwnerIdPrefix(showToast = true) {
+    const cleaned = draftOwnerIdPrefix.trim().slice(0, FIELD_LIMITS.idPrefix);
+    if (savingOwnerPrefix) return;
+    if (cleaned === mainOwnerIdPrefix.trim() && draftOwnerIdPrefix === mainOwnerIdPrefix) {
+      if (showToast) {
+        onToast?.(
+          cleaned
+            ? `Ana yönetici ID başlığı aktif: "${cleaned}"`
+            : 'Ana yönetici ID başlığı boş olarak ayarlı.',
+        );
+      }
+      return;
+    }
+    setSavingOwnerPrefix(true);
+    try {
+      const saved = await onChangeMainOwnerIdPrefix(cleaned);
+      setDraftOwnerIdPrefix(saved);
+      if (showToast) {
+        onToast?.(
+          saved
+            ? `Ana yönetici ID başlığı "${saved}" olarak kaydedildi.`
+            : 'Ana yönetici ID başlığı temizlendi.',
+        );
+      }
+    } catch (err) {
+      onToast?.(
+        err instanceof Error
+          ? err.message
+          : 'Ana yönetici ID başlığı kaydedilemedi.',
+      );
+    } finally {
+      setSavingOwnerPrefix(false);
+    }
+  }
+
+  function applyPreset(presetId: string) {
+    const found = SUBUSER_ROLE_PRESETS.find((p) => p.id === presetId);
+    if (!found) return;
+    setRoleTitle(found.roleTitle);
+    setAllowedTabs([...found.allowedTabs]);
+    setAllowedReports([...found.allowedReports]);
+    setCanCreate(found.canCreate);
+    setCanEdit(found.canEdit);
+    setCanDelete(found.canDelete);
+    setCanExportPdf(found.canExportPdf);
+  }
+
+  function openNewModal(presetId = 'accountant') {
+    setEditingGrant(null);
+    setEmail('');
+    setDisplayName('');
+    setIdPrefix('');
+    setStatus('active');
+    setNotes('');
+    setError('');
+    applyPreset(presetId);
+    setModalOpen(true);
+  }
+
+  function openEditModal(grant: SubUserGrant) {
+    setEditingGrant(grant);
+    setEmail(grant.email);
+    setDisplayName(grant.displayName);
+    setRoleTitle(grant.roleTitle);
+    setIdPrefix(grant.idPrefix || '');
+    setStatus(grant.status);
+    const validTabIds = new Set(ASSIGNABLE_TABS.map((t) => t.id));
+    const filteredTabs = grant.allowedTabs.filter((t) => validTabIds.has(t));
+    setAllowedTabs(filteredTabs);
+    if (Array.isArray(grant.allowedReports)) {
+      const validReportSet = new Set(ALL_REPORT_IDS);
+      setAllowedReports(grant.allowedReports.filter((r) => validReportSet.has(r)));
+    } else if (filteredTabs.includes('reports')) {
+      setAllowedReports([...ALL_REPORT_IDS]);
+    } else {
+      setAllowedReports([]);
+    }
+    setCanCreate(grant.canCreate);
+    setCanEdit(grant.canEdit);
+    setCanDelete(grant.canDelete);
+    setCanExportPdf(grant.canExportPdf);
+    setNotes(grant.notes || '');
+    setError('');
+    setModalOpen(true);
+  }
+
+  function toggleTab(tabId: NavTab) {
+    setAllowedTabs((prev) => {
+      const exists = prev.includes(tabId);
+      if (exists) {
+        return prev.filter((t) => t !== tabId);
+      }
+      if (tabId === 'reports' && allowedReports.length === 0) {
+        setAllowedReports([...ALL_REPORT_IDS]);
+      }
+      return [...prev, tabId];
+    });
+  }
+
+  function toggleReport(reportId: ReportSubPageId) {
+    setAllowedReports((prev) =>
+      prev.includes(reportId)
+        ? prev.filter((r) => r !== reportId)
+        : [...prev, reportId],
+    );
+  }
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError('Geçerli bir Google / e-posta adresi girin.');
+      return;
+    }
+    if (normalizedEmail === userEmail.trim().toLowerCase()) {
+      setError('Kendi ana yönetici e-posta adresinizi alt kullanıcı olarak ekleyemezsiniz.');
+      return;
+    }
+    if (!displayName.trim() || !roleTitle.trim()) {
+      setError('Ad soyad ve görev unvanı zorunludur.');
+      return;
+    }
+    if (allowedTabs.length === 0) {
+      setError('Alt kullanıcıya en az 1 sayfa/modül yetkisi vermelisiniz.');
+      return;
+    }
+    if (allowedTabs.includes('reports') && allowedReports.length === 0) {
+      setError('Raporlar sayfası yetkiliyse en az 1 alt rapor seçmelisiniz.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await saveSubUserGrant(ownerId, {
+        isNew: !editingGrant,
+        email: normalizedEmail,
+        displayName: displayName.trim(),
+        roleTitle: roleTitle.trim(),
+        idPrefix: idPrefix.trim(),
+        status,
+        allowedTabs,
+        allowedReports: allowedTabs.includes('reports') ? allowedReports : [],
+        canCreate,
+        canEdit,
+        canDelete,
+        canExportPdf,
+        notes: notes.trim(),
+      });
+      setModalOpen(false);
+      onToast?.(
+        editingGrant
+          ? `${displayName.trim()} yetkileri güncellendi.`
+          : `${displayName.trim()} alt kullanıcı olarak eklendi.`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Alt kullanıcı kaydedilemedi.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!confirmDelete) return;
+    setDeleteBusy(true);
+    try {
+      await deleteSubUserGrant(confirmDelete.email);
+      setConfirmDelete(null);
+      onToast?.('Alt kullanıcı yetkisi kaldırıldı.');
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  const allDisplayVatRates = Array.from(
+    new Set([...STANDARD_VAT_RATES, ...enabledVatRates]),
+  ).sort((a, b) => a - b);
+
+  function toggleVatRate(rate: number) {
+    if (enabledVatRates.includes(rate)) {
+      if (enabledVatRates.length <= 1) {
+        onToast?.('En az 1 adet aktif KDV oranı seçili kalmalıdır.');
+        return;
+      }
+      onChangeEnabledVatRates(enabledVatRates.filter((r) => r !== rate));
+      onToast?.(`%${rate} KDV oranı listeden kaldırıldı.`);
+    } else {
+      onChangeEnabledVatRates([...enabledVatRates, rate]);
+      onToast?.(`%${rate} KDV oranı eklendi.`);
+    }
+  }
+
+  function handleAddCustomVatRate(e: React.FormEvent) {
+    e.preventDefault();
+    const num = Math.round(Number(customVatInput.replace(',', '.')) * 100) / 100;
+    if (!Number.isFinite(num) || num < 0 || num > 100) {
+      onToast?.('Geçerli bir KDV oranı girin (0 - 100 arası).');
+      return;
+    }
+    if (!enabledVatRates.includes(num)) {
+      onChangeEnabledVatRates([...enabledVatRates, num]);
+    }
+    setCustomVatInput('');
+    onToast?.(`%${num} KDV oranı aktif oranlara eklendi.`);
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Workspace & Tax Settings */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-5 flex items-start gap-4">
+          <div className="w-10 h-10 rounded-lg bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 flex-1 space-y-2">
+            <h2 className="text-sm font-bold text-slate-900">
+              Çalışma Alanı &amp; Yetki Seviyesi
+            </h2>
+            <p className="text-xs text-slate-500">
+              Oturum E-postası:{' '}
+              <strong className="font-mono text-slate-800">{userEmail}</strong>
+            </p>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {isMainOwner
+                ? 'Ana Yönetici hesabıyla oturum açtınız. KDV oranlarını seçebilir, alt kullanıcılar tanımlayabilir, ID başlığı belirleyebilir, sayfa/rapor erişimlerini sınırlayabilirsiniz.'
+                : 'Alt kullanıcı hesabıyla bağlısınız. Alt kullanıcı ekleme ve yetki düzenleme işlemleri yalnızca ana şirket yöneticisi tarafından yapılabilir.'}
+            </p>
+            {isMainOwner && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void saveOwnerIdPrefix(true);
+                }}
+                className="pt-3 border-t border-slate-100 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="main-owner-id-prefix"
+                    className="text-xs font-bold text-slate-800"
+                  >
+                    Ana Yönetici ID Başlığı
+                  </label>
+                  <span className="text-[11px] font-mono font-semibold text-amber-700">
+                    Yeni Evrak Önizleme: #{draftOwnerIdPrefix.trim() || ''}1
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    id="main-owner-id-prefix"
+                    type="text"
+                    maxLength={FIELD_LIMITS.idPrefix}
+                    value={draftOwnerIdPrefix}
+                    onChange={(e) => setDraftOwnerIdPrefix(e.target.value)}
+                    onBlur={() => {
+                      if (draftOwnerIdPrefix.trim() !== mainOwnerIdPrefix.trim()) {
+                        void saveOwnerIdPrefix(true);
+                      }
+                    }}
+                    placeholder="Örn: AY- veya YNT-"
+                    className="w-40 px-3 py-1.5 text-xs font-mono font-semibold bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingOwnerPrefix}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{savingOwnerPrefix ? 'Kaydediliyor...' : 'Kaydet'}</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Hareketler sayfasında yeni evrak kaydı yapılırken otomatik Evrak ID numarasının önünde bu başlık yer alır.
+                </p>
+              </form>
+            )}
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">
+              Varsayılan Geçici Vergi Oranı
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Araç net kârı ve vergi merkezinde kullanılan geçici vergi oranı
+            </p>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs font-medium text-slate-700">Oran Seçimi:</span>
+            <select
+              value={provisionalTaxRate}
+              onChange={(e) => {
+                onChangeProvisionalTaxRate(Number(e.target.value));
+                onToast?.('Geçici vergi oranı güncellendi.');
+              }}
+              className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg font-mono font-semibold text-slate-900"
+            >
+              <option value={15}>%15 (Şahıs İlk Dilim)</option>
+              <option value={20}>%20</option>
+              <option value={25}>%25 (Kurumlar Vergisi)</option>
+              <option value={27}>%27</option>
+              <option value={35}>%35</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* KDV Oranları Yönetimi */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+              <Percent className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                KDV Oranları Seçimi
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Hareketler ve işlemlerde hızlı seçim için kullanılacak aktif KDV oranlarını ve varsayılan oranı seçin.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="text-xs font-medium text-slate-700">
+              Varsayılan KDV:
+            </label>
+            <select
+              value={defaultVatRate}
+              onChange={(e) => {
+                const nextRate = Number(e.target.value);
+                onChangeDefaultVatRate(nextRate);
+                onToast?.(`Varsayılan KDV oranı %${nextRate} olarak ayarlandı.`);
+              }}
+              className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg font-mono font-semibold text-slate-900"
+            >
+              {enabledVatRates.map((rate) => (
+                <option key={rate} value={rate}>
+                  %{rate}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {allDisplayVatRates.map((rate) => {
+              const active = enabledVatRates.includes(rate);
+              const isDefault = defaultVatRate === rate;
+              return (
+                <button
+                  key={rate}
+                  type="button"
+                  onClick={() => toggleVatRate(rate)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-mono font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {active && <Check className="w-3.5 h-3.5 text-amber-400" />}
+                  <span>%{rate}</span>
+                  {isDefault && (
+                    <span className="text-[10px] font-sans font-medium text-amber-300">
+                      (Varsayılan)
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={handleAddCustomVatRate}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              inputMode="decimal"
+              value={customVatInput}
+              onChange={(e) => setCustomVatInput(e.target.value)}
+              placeholder="Özel % (örn. 12)"
+              className="w-32 px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Oran Ekle</span>
+            </button>
+          </form>
+        </div>
+      </div>
+
+      {!isMainOwner ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
+          <p className="text-sm font-medium text-slate-800">
+            Alt kullanıcı yönetimi yalnızca ana şirket hesabına açıktır.
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Quick Role Presets */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Alt Kullanıcı &amp; Görev Sınırlama Yönetimi
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Alt kullanıcının Google hesabı e-postasını tanımlayın; giriş yaptığında yalnızca izin verdiğiniz sayfa ve işlemleri görür.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openNewModal('accountant')}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Yeni Alt Kullanıcı Ekle</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
+              {SUBUSER_ROLE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => openNewModal(preset.id)}
+                  className="text-left p-3.5 rounded-lg border border-slate-200 hover:border-amber-400 hover:bg-amber-50/40 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900">
+                      {preset.roleTitle}
+                    </span>
+                    <UserPlus className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">
+                    {preset.description}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Defined Sub-users Table */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Tanımlı Alt Kullanıcılar ({grants.length})
+              </h3>
+            </div>
+
+            {grants.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                Henüz alt kullanıcı tanımlanmadı. Yukarıdan hazır bir görev şablonu seçerek veya &ldquo;Yeni Alt Kullanıcı Ekle&rdquo; diyerek başlayabilirsiniz.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-slate-50/70">
+                      <th className="py-2.5 px-5">Kullanıcı &amp; E-posta</th>
+                      <th className="py-2.5 px-4">Görev Unvanı</th>
+                      <th className="py-2.5 px-4">Erişebildiği Modüller</th>
+                      <th className="py-2.5 px-4">İşlem Yetkileri</th>
+                      <th className="py-2.5 px-4">Durum</th>
+                      <th className="py-2.5 px-5 text-right">İşlem</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
+                    {grants.map((g) => {
+                      const permList = [
+                        g.canCreate ? 'Ekleme' : null,
+                        g.canEdit ? 'Düzenleme' : null,
+                        g.canDelete ? 'Silme' : null,
+                        g.canExportPdf ? 'PDF' : null,
+                      ].filter(Boolean);
+
+                      const validTabs = g.allowedTabs.filter((tid) =>
+                        ALL_NAV_TABS.some((t) => t.id === tid),
+                      );
+                      const tabNames = validTabs
+                        .map(
+                          (tid) =>
+                            ALL_NAV_TABS.find((t) => t.id === tid)?.label ?? tid,
+                        )
+                        .join(', ');
+                      const validReportIds = validTabs.includes('reports')
+                        ? Array.isArray(g.allowedReports)
+                          ? g.allowedReports.filter((rid) =>
+                              ALL_REPORT_IDS.includes(rid),
+                            )
+                          : ALL_REPORT_IDS
+                        : [];
+                      const reportNames = validReportIds
+                        .map(
+                          (rid) =>
+                            REPORT_SUBPAGES.find((r) => r.id === rid)?.label ??
+                            rid,
+                        )
+                        .join(', ');
+
+                      return (
+                        <tr key={g.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-5">
+                            <div className="font-semibold text-slate-900">
+                              {g.displayName}
+                            </div>
+                            <div className="text-xs font-mono text-slate-500">
+                              {g.email}
+                            </div>
+                            {g.idPrefix && (
+                              <div className="text-[11px] font-mono font-semibold text-amber-700 mt-0.5">
+                                ID Başlık: {g.idPrefix} (Örn: #{g.idPrefix}1)
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-xs font-medium text-slate-800">
+                            {g.roleTitle}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
+                            <div className="font-medium text-slate-800">
+                              {validTabs.length} Sayfa
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {tabNames || '—'}
+                            </div>
+                            {validTabs.includes('reports') && (
+                              <div className="text-[11px] text-amber-700 truncate mt-0.5">
+                                Raporlar: {reportNames || 'Yetki yok'}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-700">
+                            {permList.length > 0
+                              ? permList.join(' · ')
+                              : 'Sadece Görüntüleme'}
+                          </td>
+                          <td className="py-3 px-4 text-xs font-semibold">
+                            <span
+                              className={
+                                g.status === 'active'
+                                  ? 'text-emerald-700'
+                                  : 'text-slate-400'
+                              }
+                            >
+                              {g.status === 'active' ? 'Aktif' : 'Pasif'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(g)}
+                                className="p-1.5 text-slate-400 hover:text-slate-900 cursor-pointer"
+                                aria-label="Yetkiyi Düzenle"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDelete(g)}
+                                className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                                aria-label="Alt Kullanıcıyı Sil"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-100 border border-slate-200 flex items-start gap-2.5 text-xs text-slate-600">
+            <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+            <span>
+              Tanımladığınız alt kullanıcı bu uygulamaya kendi Google hesabıyla (e-posta adresi birebir eşleşecek şekilde) giriş yaptığında doğrudan sizin şirket verilerinize yalnızca verdiğiniz yetkiler çerçevesinde erişir.
+            </span>
+          </div>
+        </>
+      )}
+
+      {/* Add/Edit Sub-User Modal */}
+      <ModalDrawer
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={
+          editingGrant
+            ? 'Alt Kullanıcı Yetkisini Düzenle'
+            : 'Yeni Alt Kullanıcı Tanımla'
+        }
+        subtitle="Sayfa erişimlerini ve işlem yetkilerini belirleyin"
+      >
+        <form onSubmit={handleSave} className="space-y-4">
+          {!editingGrant && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                Hazır Görev Şablonu Uygula
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {SUBUSER_ROLE_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => applyPreset(p.id)}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md border cursor-pointer ${
+                      roleTitle === p.roleTitle
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {p.roleTitle}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Google / E-posta Adresi
+              </label>
+              <input
+                type="email"
+                required
+                disabled={Boolean(editingGrant)}
+                maxLength={128}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="muhasebe@firma.com"
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg disabled:bg-slate-50"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Ad Soyad
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={80}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Örn. Mehmet Kaya"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Görev Unvanı
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                value={roleTitle}
+                onChange={(e) => setRoleTitle(e.target.value)}
+                placeholder="Ön Muhasebe / Şantiye Şefi"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                ID Başlık (Opsiyonel)
+              </label>
+              <input
+                type="text"
+                maxLength={FIELD_LIMITS.idPrefix}
+                value={idPrefix}
+                onChange={(e) => setIdPrefix(e.target.value)}
+                placeholder="Örn: KM-"
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg"
+              />
+              <span className="block text-[10px] font-mono text-slate-500 mt-1">
+                Önizleme: #{idPrefix.trim() || ''}1
+              </span>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Erişim Durumu
+              </label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as SubUserStatus)}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+              >
+                <option value="active">Aktif (Girebilir)</option>
+                <option value="inactive">Pasif (Erişim Durduruldu)</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Allowed Tabs */}
+          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-900">
+                Görebileceği Sayfalar ({allowedTabs.length})
+              </span>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAllowedTabs(ASSIGNABLE_TABS.map((t) => t.id));
+                    if (allowedReports.length === 0) {
+                      setAllowedReports([...ALL_REPORT_IDS]);
+                    }
+                  }}
+                  className="text-amber-700 font-semibold hover:underline cursor-pointer"
+                >
+                  Tümünü Seç
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllowedTabs([])}
+                  className="text-slate-500 hover:underline cursor-pointer"
+                >
+                  Temizle
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {ASSIGNABLE_TABS.map((t) => (
+                <label
+                  key={t.id}
+                  className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={allowedTabs.includes(t.id)}
+                    onChange={() => toggleTab(t.id)}
+                    className="w-3.5 h-3.5 accent-slate-900"
+                  />
+                  <span className="truncate">{t.label}</span>
+                </label>
+              ))}
+            </div>
+
+            {allowedTabs.includes('reports') && (
+              <div className="pt-2.5 mt-2 border-t border-slate-200 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-800">
+                    Raporlar Alt Sayfa Yetkileri ({allowedReports.length}/
+                    {REPORT_SUBPAGES.length})
+                  </span>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setAllowedReports([...ALL_REPORT_IDS])}
+                      className="text-amber-700 font-semibold hover:underline cursor-pointer"
+                    >
+                      Tüm Raporlar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllowedReports([])}
+                      className="text-slate-500 hover:underline cursor-pointer"
+                    >
+                      Temizle
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {REPORT_SUBPAGES.map((rep) => (
+                    <label
+                      key={rep.id}
+                      className="flex items-center gap-2 text-xs text-slate-700 bg-white px-2.5 py-1.5 rounded border border-slate-200 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={allowedReports.includes(rep.id)}
+                        onChange={() => toggleReport(rep.id)}
+                        className="w-3.5 h-3.5 accent-slate-900"
+                      />
+                      <span className="truncate">{rep.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Action Permissions */}
+          <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+            <div className="text-xs font-semibold text-slate-900">
+              İşlem &amp; Görev Yetkileri
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={canCreate}
+                  onChange={(e) => setCanCreate(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-slate-900"
+                />
+                <span>Yeni Kayıt Ekleme</span>
+              </label>
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={canEdit}
+                  onChange={(e) => setCanEdit(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-slate-900"
+                />
+                <span>Kayıt Düzenleme</span>
+              </label>
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={canDelete}
+                  onChange={(e) => setCanDelete(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-slate-900"
+                />
+                <span>Kayıt Silme</span>
+              </label>
+              <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={canExportPdf}
+                  onChange={(e) => setCanExportPdf(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-slate-900"
+                />
+                <span>PDF Ekstre / Sunum İndirme</span>
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Not (Opsiyonel)
+            </label>
+            <input
+              type="text"
+              maxLength={300}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Sorumluluk alanı notu..."
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+            />
+          </div>
+
+          {error && (
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+              {error}
+            </div>
+          )}
+
+          <div className="pt-2 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg cursor-pointer"
+            >
+              Vazgeç
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+            >
+              {busy ? 'Kaydediliyor...' : 'Yetkiyi Kaydet'}
+            </button>
+          </div>
+        </form>
+      </ModalDrawer>
+
+      <ConfirmDialog
+        open={Boolean(confirmDelete)}
+        title="Alt Kullanıcıyı Kaldır"
+        description={`"${confirmDelete?.displayName}" (${confirmDelete?.email}) kullanıcısının şirket verilerinize erişimi tamamen kaldırılacaktır.`}
+        busy={deleteBusy}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={handleConfirmDelete}
+      />
+    </div>
+  );
+}
