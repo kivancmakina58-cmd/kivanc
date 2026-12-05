@@ -24,13 +24,13 @@ jobs:
       - name: Node.js Kurulumu
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '22'
 
       - name: Bagimliliklari Yukle
         run: npm install --legacy-peer-deps
 
       - name: Uygulamayi Derle
-        run: npm run build
+        run: npx vite build
 
       - name: Pages Artefaktini Yukle
         uses: actions/upload-pages-artifact@v3
