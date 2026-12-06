@@ -4,6 +4,7 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { CheckCircle2, LogOut, ShieldAlert } from 'lucide-react';
 import { auth, db, logoutUser } from './lib/firebase';
 import { saveWorkspaceMainOwnerIdPrefix } from './lib/firestoreActions';
+import { getNextEntryNoForPrefix } from './lib/format';
 import { useFinanceData } from './hooks/useFinanceData';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthGate } from './components/AuthGate';
@@ -306,6 +307,11 @@ function AppContent() {
     isMainOwner,
   );
 
+  const nextEntryNoForActivePrefix = useMemo(
+    () => getNextEntryNoForPrefix(data.journalEntries, activeIdPrefix),
+    [data.journalEntries, activeIdPrefix],
+  );
+
   if (!authReady || (user && user.emailVerified && !grantResolved)) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -391,7 +397,7 @@ function AppContent() {
             <DataEntryView
               ownerId={effectiveOwnerId}
               journalEntries={data.journalEntries}
-              nextEntryNo={data.nextJournalEntryNo}
+              nextEntryNo={nextEntryNoForActivePrefix}
               userIdPrefix={activeIdPrefix}
               chartAccounts={data.chartAccounts}
               chartAccountsByCode={data.chartAccountsByCode}
@@ -472,6 +478,9 @@ function AppContent() {
               userEmail={user.email ?? ''}
               isMainOwner={isMainOwner}
               grants={data.subUserGrants}
+              journalEntries={data.journalEntries}
+              chartAccounts={data.chartAccounts}
+              machines={data.machines}
               mainOwnerIdPrefix={mainOwnerIdPrefix}
               onChangeMainOwnerIdPrefix={handleChangeMainOwnerIdPrefix}
               provisionalTaxRate={provisionalTaxRate}

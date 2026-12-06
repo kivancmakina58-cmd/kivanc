@@ -895,6 +895,9 @@ export function useFinanceData(
     () =>
       [...journalEntries].sort((a, b) => {
         if (a.entryNo !== b.entryNo) return a.entryNo - b.entryNo;
+        const prefA = (a.idPrefix ?? '').trim();
+        const prefB = (b.idPrefix ?? '').trim();
+        if (prefA !== prefB) return prefA.localeCompare(prefB, 'tr', { numeric: true });
         const orderA = a.lineOrder ?? (a.ba === 'Borç' ? 0 : 1);
         const orderB = b.lineOrder ?? (b.ba === 'Borç' ? 0 : 1);
         if (orderA !== orderB) return orderA - orderB;

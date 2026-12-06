@@ -27,6 +27,8 @@ import {
   formatEntryId,
   formatNumber,
   formatShortDateTR,
+  getNextEntryNoForPrefix,
+  getVoucherKey,
   parseFlexibleDateISO,
   todayISO,
 } from '../lib/format';
@@ -268,7 +270,10 @@ export function DataEntryView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Voucher header defaults
-  const [editingEntryNo, setEditingEntryNo] = useState<number | null>(null);
+  const [editingVoucher, setEditingVoucher] = useState<{
+    entryNo: number;
+    idPrefix: string;
+  } | null>(null);
   const [voucherDate, setVoucherDate] = useState(todayISO());
   const [headerDocNo, setHeaderDocNo] = useState('');
   const [headerDescription, setHeaderDescription] = useState('');
@@ -311,7 +316,9 @@ export function DataEntryView({
   const [dateTo, setDateTo] = useState('');
   const [sortKey, setSortKey] = useState<SortKey>('entryNo');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
-  const [confirmDeleteEntryNo, setConfirmDeleteEntryNo] = useState<number | null>(null);
+  const [confirmDeleteVoucherKey, setConfirmDeleteVoucherKey] = useState<string | null>(
+    null,
+  );
   const [importing, setImporting] = useState(false);
 
   // Manual column widths for saved vouchers table
@@ -556,16 +563,22 @@ export function DataEntryView({
     return { debit, credit, diff, base, vat, isBalanced };
   }, [lines]);
 
-  // Group saved entries by entryNo for editing/deleting whole vouchers
-  const entriesByEntryNo = useMemo(() => {
-    const map = new Map<number, JournalEntry[]>();
+  // Group saved entries by (idPrefix + entryNo) for editing/deleting whole vouchers
+  const entriesByVoucherKey = useMemo(() => {
+    const map = new Map<string, JournalEntry[]>();
     for (const e of journalEntries) {
-      const arr = map.get(e.entryNo) ?? [];
+      const k = getVoucherKey(e.entryNo, e.idPrefix);
+      const arr = map.get(k) ?? [];
       arr.push(e);
-      map.set(e.entryNo, arr);
+      map.set(k, arr);
     }
     return map;
   }, [journalEntries]);
+
+  const nextEntryNoForPrefix = useMemo(() => {
+    const computed = getNextEntryNoForPrefix(journalEntries, userIdPrefix);
+    return computed > 0 ? computed : nextEntryNo;
+  }, [journalEntries, userIdPrefix, nextEntryNo]);
 
   function openPicker(
     kind: PickerKind,
@@ -895,7 +908,7 @@ export function DataEntryView({
 
   function resetVoucher(keepDate = true) {
     const d = keepDate ? voucherDate : todayISO();
-    setEditingEntryNo(null);
+    setEditingVoucher(null);
     if (!keepDate) {
       setVoucherDate(d);
     }
@@ -918,16 +931,20 @@ export function DataEntryView({
     setFormWarning('');
   }
 
-  function startEditVoucher(entryNo: number) {
+  function startEditVoucher(entryNo: number, idPrefix?: string) {
     if (!permissions.canEdit) return;
-    const voucherDocs = entriesByEntryNo.get(entryNo);
+    const cleanPrefix = (idPrefix ?? '').trim();
+    const voucherDocs = entriesByVoucherKey.get(getVoucherKey(entryNo, cleanPrefix));
     if (!voucherDocs || voucherDocs.length === 0) return;
 
     const first = voucherDocs[0];
     const allSameDesc = voucherDocs.every(
       (d) => d.description === first.description,
     );
-    setEditingEntryNo(entryNo);
+    setEditingVoucher({
+      entryNo,
+      idPrefix: (first.idPrefix ?? cleanPrefix).trim(),
+    });
     setVoucherDate(first.date);
     setHeaderDocNo(first.docNo);
     setHeaderDescription(allSameDesc ? first.description : '');
@@ -979,8 +996,8 @@ export function DataEntryView({
 
   async function handleSaveVoucher(e: React.FormEvent) {
     e.preventDefault();
-    if (editingEntryNo !== null && !permissions.canEdit) return;
-    if (editingEntryNo === null && !permissions.canCreate) return;
+    if (editingVoucher !== null && !permissions.canEdit) return;
+    if (editingVoucher === null && !permissions.canCreate) return;
 
     // 1. Validate every row has account, valid period, dueDate (for group 05) & positive amount
     for (let i = 0; i < lines.length; i++) {
@@ -1030,8 +1047,8 @@ export function DataEntryView({
     }
 
     const normalizedPrefix =
-      editingEntryNo !== null
-        ? (entriesByEntryNo.get(editingEntryNo)?.[0]?.idPrefix ?? '')
+      editingVoucher !== null
+        ? editingVoucher.idPrefix
         : userIdPrefix.trim();
 
     const payloadLines: JournalVoucherLineInput[] = lines.map((l) => {
@@ -1065,20 +1082,28 @@ export function DataEntryView({
     setSaving(true);
     setFormWarning('');
     try {
-      if (editingEntryNo !== null) {
-        const existingDocs = entriesByEntryNo.get(editingEntryNo) ?? [];
+      if (editingVoucher !== null) {
+        const existingDocs =
+          entriesByVoucherKey.get(
+            getVoucherKey(editingVoucher.entryNo, editingVoucher.idPrefix),
+          ) ?? [];
         if (existingDocs.length > payloadLines.length && !permissions.canDelete) {
           setFormWarning('Mevcut satır azaltmak için silme yetkiniz bulunmuyor.');
           setSaving(false);
           return;
         }
-        await updateJournalVoucher(ownerId, editingEntryNo, existingDocs, payloadLines);
+        await updateJournalVoucher(
+          ownerId,
+          editingVoucher.entryNo,
+          existingDocs,
+          payloadLines,
+        );
         onToast(
-          `Evrak ${formatEntryId(editingEntryNo, normalizedPrefix, true)} (${payloadLines.length} satır · ${formatNumber(debit)} TL) güncellendi.`,
+          `Evrak ${formatEntryId(editingVoucher.entryNo, normalizedPrefix, true)} (${payloadLines.length} satır · ${formatNumber(debit)} TL) güncellendi.`,
         );
         resetVoucher(true);
       } else {
-        const assignedNo = nextEntryNo;
+        const assignedNo = nextEntryNoForPrefix;
         await createJournalVoucher(ownerId, assignedNo, payloadLines);
         onToast(
           `Evrak ${formatEntryId(assignedNo, normalizedPrefix, true)} (${payloadLines.length} satır · ${formatNumber(debit)} TL) tek ID ile kaydedildi.`,
@@ -1096,14 +1121,18 @@ export function DataEntryView({
     }
   }
 
-  async function handleDeleteVoucher(entryNo: number) {
+  async function handleDeleteVoucher(entryNo: number, idPrefix?: string) {
     if (!permissions.canDelete) return;
-    const docs = entriesByEntryNo.get(entryNo) ?? [];
+    const vk = getVoucherKey(entryNo, idPrefix);
+    const docs = entriesByVoucherKey.get(vk) ?? [];
     if (docs.length === 0) return;
-    const prefix = docs[0]?.idPrefix;
+    const prefix = docs[0]?.idPrefix ?? idPrefix;
     await deleteJournalVoucher(docs.map((d) => d.id));
-    setConfirmDeleteEntryNo(null);
-    if (editingEntryNo === entryNo) {
+    setConfirmDeleteVoucherKey(null);
+    if (
+      editingVoucher &&
+      getVoucherKey(editingVoucher.entryNo, editingVoucher.idPrefix) === vk
+    ) {
       resetVoucher(true);
     }
     onToast(`Evrak ${formatEntryId(entryNo, prefix, true)} (${docs.length} satır) silindi.`);
@@ -1135,6 +1164,11 @@ export function DataEntryView({
       let cmp = 0;
       if (sortKey === 'entryNo') {
         cmp = a.entryNo - b.entryNo;
+        if (cmp === 0) {
+          cmp = (a.idPrefix ?? '')
+            .trim()
+            .localeCompare((b.idPrefix ?? '').trim(), 'tr', { numeric: true });
+        }
       } else if (sortKey === 'date') {
         cmp = a.date.localeCompare(b.date);
       } else if (sortKey === 'accountCode') {
@@ -1147,6 +1181,13 @@ export function DataEntryView({
         );
       }
       if (cmp !== 0) return sortDir === 'asc' ? cmp : -cmp;
+      const vkA = getVoucherKey(a.entryNo, a.idPrefix);
+      const vkB = getVoucherKey(b.entryNo, b.idPrefix);
+      if (vkA !== vkB) {
+        return sortDir === 'asc'
+          ? vkA.localeCompare(vkB, 'tr', { numeric: true })
+          : vkB.localeCompare(vkA, 'tr', { numeric: true });
+      }
       // Preserve line order inside same voucher
       const oa = a.lineOrder ?? (a.ba === 'Borç' ? 0 : 1);
       const ob = b.lineOrder ?? (b.ba === 'Borç' ? 0 : 1);
@@ -1171,9 +1212,9 @@ export function DataEntryView({
     let signedBase = 0;
     let signedVat = 0;
     let signedTotal = 0;
-    const voucherIds = new Set<number>();
+    const voucherIds = new Set<string>();
     for (const e of filteredEntries) {
-      voucherIds.add(e.entryNo);
+      voucherIds.add(getVoucherKey(e.entryNo, e.idPrefix));
       const sign = e.ba === 'Alacak' ? -1 : 1;
       if (e.ba === 'Borç') debit += e.totalAmount;
       else credit += e.totalAmount;
@@ -1205,6 +1246,9 @@ export function DataEntryView({
     const rows = [...filteredEntries]
       .sort((a, b) => {
         if (a.entryNo !== b.entryNo) return a.entryNo - b.entryNo;
+        const pa = (a.idPrefix ?? '').trim();
+        const pb = (b.idPrefix ?? '').trim();
+        if (pa !== pb) return pa.localeCompare(pb, 'tr', { numeric: true });
         return (a.lineOrder ?? 0) - (b.lineOrder ?? 0);
       })
       .map((e) => {
@@ -1338,7 +1382,7 @@ export function DataEntryView({
 
       const res = await importJournalVouchersBatch(
         ownerId,
-        nextEntryNo,
+        nextEntryNoForPrefix,
         balancedVouchers,
       );
       onToast(
@@ -1355,13 +1399,12 @@ export function DataEntryView({
     }
   }
 
-  const activeEntryNo = editingEntryNo ?? nextEntryNo;
-  const editingEntryPrefix =
-    editingEntryNo !== null
-      ? (entriesByEntryNo.get(editingEntryNo)?.[0]?.idPrefix ?? '')
-      : '';
+  const activeEntryNo = editingVoucher?.entryNo ?? nextEntryNoForPrefix;
   const effectiveIdPrefix =
-    editingEntryNo !== null ? editingEntryPrefix : userIdPrefix.trim();
+    editingVoucher !== null ? editingVoucher.idPrefix : userIdPrefix.trim();
+  const editingVoucherKey = editingVoucher
+    ? getVoucherKey(editingVoucher.entryNo, editingVoucher.idPrefix)
+    : null;
 
   return (
     <div className="space-y-5">
@@ -1408,7 +1451,7 @@ export function DataEntryView({
       </div>
 
       {/* Multi-Line Evrak Builder */}
-      {(permissions.canCreate || (editingEntryNo !== null && permissions.canEdit)) && (
+      {(permissions.canCreate || (editingVoucher !== null && permissions.canEdit)) && (
         <form
           onSubmit={(e) => void handleSaveVoucher(e)}
           className="bg-white border border-slate-200 rounded-xl overflow-hidden"
@@ -1418,8 +1461,8 @@ export function DataEntryView({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
                 <h3 className="text-sm font-bold text-slate-900">
-                  {editingEntryNo !== null
-                    ? `Evrakı Düzenle · Evrak ID ${formatEntryId(editingEntryNo, effectiveIdPrefix, true)}`
+                  {editingVoucher !== null
+                    ? `Evrakı Düzenle · Evrak ID ${formatEntryId(editingVoucher.entryNo, effectiveIdPrefix, true)}`
                     : 'Yeni Evrak'}
                 </h3>
 
@@ -1912,7 +1955,7 @@ export function DataEntryView({
             </div>
 
             <div className="flex items-center justify-end gap-2">
-              {editingEntryNo !== null && (
+              {editingVoucher !== null && (
                 <button
                   type="button"
                   onClick={() => resetVoucher(true)}
@@ -1931,9 +1974,9 @@ export function DataEntryView({
                 <span>
                   {saving
                     ? 'Kaydediliyor...'
-                    : editingEntryNo !== null
-                      ? `Evrakı Güncelle (ID ${formatEntryId(editingEntryNo, effectiveIdPrefix, true)})`
-                      : `Evrakı Kaydet (Tek ID ${formatEntryId(nextEntryNo, effectiveIdPrefix, true)})`}
+                    : editingVoucher !== null
+                      ? `Evrakı Güncelle (ID ${formatEntryId(editingVoucher.entryNo, effectiveIdPrefix, true)})`
+                      : `Evrakı Kaydet (Tek ID ${formatEntryId(nextEntryNoForPrefix, effectiveIdPrefix, true)})`}
                 </span>
               </button>
             </div>
@@ -2480,12 +2523,15 @@ export function DataEntryView({
               ) : (
                 filteredEntries.map((entry, idx) => {
                   const prevEntry = idx > 0 ? filteredEntries[idx - 1] : null;
-                  const isFirstOfVoucher =
-                    !prevEntry || prevEntry.entryNo !== entry.entryNo;
+                  const voucherKey = getVoucherKey(entry.entryNo, entry.idPrefix);
+                  const prevVoucherKey = prevEntry
+                    ? getVoucherKey(prevEntry.entryNo, prevEntry.idPrefix)
+                    : null;
+                  const isFirstOfVoucher = !prevEntry || prevVoucherKey !== voucherKey;
                   const voucherLineCount =
-                    entriesByEntryNo.get(entry.entryNo)?.length ?? 1;
-                  const isConfirming = confirmDeleteEntryNo === entry.entryNo;
-                  const isEditing = editingEntryNo === entry.entryNo;
+                    entriesByVoucherKey.get(voucherKey)?.length ?? 1;
+                  const isConfirming = confirmDeleteVoucherKey === voucherKey;
+                  const isEditing = editingVoucherKey === voucherKey;
                   const displayEntryId = formatEntryId(
                     entry.entryNo,
                     entry.idPrefix,
@@ -2593,14 +2639,16 @@ export function DataEntryView({
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteVoucher(entry.entryNo)}
+                                onClick={() =>
+                                  void handleDeleteVoucher(entry.entryNo, entry.idPrefix)
+                                }
                                 className="px-2 py-1 text-[11px] font-semibold bg-rose-600 text-white rounded hover:bg-rose-700 cursor-pointer"
                               >
                                 Evrakı Sil ({voucherLineCount})
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteEntryNo(null)}
+                                onClick={() => setConfirmDeleteVoucherKey(null)}
                                 className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
                               >
                                 İptal
@@ -2612,7 +2660,9 @@ export function DataEntryView({
                                 <button
                                   type="button"
                                   title={`Evrak ${displayEntryIdHash} düzenle`}
-                                  onClick={() => startEditVoucher(entry.entryNo)}
+                                  onClick={() =>
+                                    startEditVoucher(entry.entryNo, entry.idPrefix)
+                                  }
                                   className="p-1 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded cursor-pointer"
                                 >
                                   <Edit2 className="w-3.5 h-3.5" />
@@ -2622,7 +2672,7 @@ export function DataEntryView({
                                 <button
                                   type="button"
                                   title={`Evrak ${displayEntryIdHash} sil`}
-                                  onClick={() => setConfirmDeleteEntryNo(entry.entryNo)}
+                                  onClick={() => setConfirmDeleteVoucherKey(voucherKey)}
                                   className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />

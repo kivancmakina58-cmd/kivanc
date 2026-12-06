@@ -19,7 +19,7 @@ import {
   upsertSeedOrExistingMachine,
 } from '../lib/firestoreActions';
 import { buildPartnersFromShareRate } from '../data/defaultMachines';
-import { formatNumber, formatShortDateTR } from '../lib/format';
+import { formatEntryId, formatNumber, formatShortDateTR } from '../lib/format';
 import {
   FULL_PERMISSIONS,
   MACHINE_TYPES,
@@ -859,7 +859,8 @@ export function MachinesView({
                     >
                       <div className="min-w-0">
                         <div className="font-medium text-slate-900 truncate">
-                          #{e.entryNo} · {e.accountCode} {e.accountName}
+                          {formatEntryId(e.entryNo, e.idPrefix, true)} · {e.accountCode}{' '}
+                          {e.accountName}
                         </div>
                         <div className="text-[11px] text-slate-500 truncate">
                           {formatShortDateTR(e.date)} · {e.ba}

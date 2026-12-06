@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Pencil,
@@ -9,6 +9,9 @@ import {
   Percent,
   Check,
   Save,
+  Archive,
+  FileJson,
+  Loader2,
 } from 'lucide-react';
 import { ConfirmDialog, ModalDrawer } from '../components/ModalDrawer';
 import {
@@ -16,10 +19,18 @@ import {
   saveSubUserGrant,
 } from '../lib/firestoreActions';
 import {
+  downloadAccountingBackupJson,
+  downloadAccountingBackupZip,
+} from '../lib/backupExport';
+import { getVoucherKey } from '../lib/format';
+import {
   ALL_NAV_TABS,
   FIELD_LIMITS,
   REPORT_SUBPAGES,
   SUBUSER_ROLE_PRESETS,
+  type ChartAccount,
+  type JournalEntry,
+  type Machine,
   type NavTab,
   type ReportSubPageId,
   type SubUserGrant,
@@ -31,6 +42,9 @@ interface SettingsViewProps {
   userEmail: string;
   isMainOwner: boolean;
   grants: SubUserGrant[];
+  journalEntries: JournalEntry[];
+  chartAccounts: ChartAccount[];
+  machines: Machine[];
   mainOwnerIdPrefix: string;
   onChangeMainOwnerIdPrefix: (val: string) => Promise<string> | string;
   provisionalTaxRate: number;
@@ -45,12 +59,16 @@ interface SettingsViewProps {
 const ASSIGNABLE_TABS = ALL_NAV_TABS.filter((t) => t.id !== 'settings');
 const ALL_REPORT_IDS: ReportSubPageId[] = REPORT_SUBPAGES.map((r) => r.id);
 const STANDARD_VAT_RATES = [0, 1, 8, 10, 18, 20];
+const LAST_BACKUP_STORAGE_KEY = 'lastAccountingBackupAt';
 
 export function SettingsView({
   ownerId,
   userEmail,
   isMainOwner,
   grants,
+  journalEntries,
+  chartAccounts,
+  machines,
   mainOwnerIdPrefix,
   onChangeMainOwnerIdPrefix,
   provisionalTaxRate,
@@ -89,10 +107,93 @@ export function SettingsView({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [draftOwnerIdPrefix, setDraftOwnerIdPrefix] = useState(mainOwnerIdPrefix);
   const [savingOwnerPrefix, setSavingOwnerPrefix] = useState(false);
+  const [backupBusy, setBackupBusy] = useState<'zip' | 'json' | null>(null);
+  const [lastBackupAt, setLastBackupAt] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(LAST_BACKUP_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const voucherCount = useMemo(() => {
+    const keys = new Set<string>();
+    for (const e of journalEntries) {
+      keys.add(getVoucherKey(e.entryNo, e.idPrefix));
+    }
+    return keys.size;
+  }, [journalEntries]);
 
   useEffect(() => {
     setDraftOwnerIdPrefix(mainOwnerIdPrefix);
   }, [mainOwnerIdPrefix]);
+
+  function recordBackupTime(iso: string) {
+    setLastBackupAt(iso);
+    try {
+      window.localStorage.setItem(LAST_BACKUP_STORAGE_KEY, iso);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  async function handleDownloadZipBackup() {
+    if (backupBusy !== null) return;
+    setBackupBusy('zip');
+    try {
+      const res = await downloadAccountingBackupZip({
+        ownerId,
+        exportedBy: userEmail,
+        journalEntries,
+        chartAccounts,
+        machines,
+        grants,
+        settings: {
+          mainOwnerIdPrefix,
+          provisionalTaxRate,
+          enabledVatRates,
+          defaultVatRate,
+        },
+      });
+      recordBackupTime(res.exportedAt);
+      onToast?.(`${res.filename} indirildi.`);
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'ZIP yedeği oluşturulamadı.',
+      );
+    } finally {
+      setBackupBusy(null);
+    }
+  }
+
+  function handleDownloadJsonBackup() {
+    if (backupBusy !== null) return;
+    setBackupBusy('json');
+    try {
+      const res = downloadAccountingBackupJson({
+        ownerId,
+        exportedBy: userEmail,
+        journalEntries,
+        chartAccounts,
+        machines,
+        grants,
+        settings: {
+          mainOwnerIdPrefix,
+          provisionalTaxRate,
+          enabledVatRates,
+          defaultVatRate,
+        },
+      });
+      recordBackupTime(res.exportedAt);
+      onToast?.(`${res.filename} indirildi.`);
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'JSON yedeği oluşturulamadı.',
+      );
+    } finally {
+      setBackupBusy(null);
+    }
+  }
 
   async function saveOwnerIdPrefix(showToast = true) {
     const cleaned = draftOwnerIdPrefix.trim().slice(0, FIELD_LIMITS.idPrefix);
@@ -490,6 +591,67 @@ export function SettingsView({
               <span>Oran Ekle</span>
             </button>
           </form>
+        </div>
+      </div>
+
+      {/* Veri Yedekleme (ZIP / JSON) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
+            <Archive className="w-4 h-4" />
+          </div>
+          <div className="space-y-1 min-w-0">
+            <h2 className="text-sm font-bold text-slate-900">
+              Veri Yedekleme (ZIP / JSON)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Fişler, hesap planı, iş makinaları ve çalışma alanı ayarlarını tek tuşla bilgisayarınıza yedekleyin.
+            </p>
+            <div className="text-[11px] text-slate-600 font-medium tabular-nums pt-0.5">
+              {voucherCount} Evrak ({journalEntries.length} satır) · {chartAccounts.length} Hesap · {machines.length} İş Makinası
+              {lastBackupAt && (
+                <>
+                  {' '}
+                  · Son yedekleme:{' '}
+                  <span className="font-mono text-slate-800">
+                    {new Date(lastBackupAt).toLocaleString('tr-TR', {
+                      dateStyle: 'short',
+                      timeStyle: 'short',
+                    })}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleDownloadZipBackup()}
+            disabled={backupBusy !== null}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            {backupBusy === 'zip' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Archive className="w-3.5 h-3.5 text-amber-400" />
+            )}
+            <span>ZIP Olarak Yedekle</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadJsonBackup}
+            disabled={backupBusy !== null}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+          >
+            {backupBusy === 'json' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileJson className="w-3.5 h-3.5 text-amber-700" />
+            )}
+            <span>JSON Olarak Yedekle</span>
+          </button>
         </div>
       </div>
 

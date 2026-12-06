@@ -166,6 +166,10 @@ export function KontrolView({
     list.sort((a, b) => {
       if (a.date !== b.date) return b.date.localeCompare(a.date);
       if (a.entryNo !== b.entryNo) return b.entryNo - a.entryNo;
+      const idCmp = b.entryIdLabel.localeCompare(a.entryIdLabel, 'tr', {
+        numeric: true,
+      });
+      if (idCmp !== 0) return idCmp;
       return a.lineOrder - b.lineOrder;
     });
 
@@ -305,6 +309,10 @@ export function KontrolView({
       // Deterministic tie-breaker
       if (a.date !== b.date) return b.date.localeCompare(a.date);
       if (a.entryNo !== b.entryNo) return b.entryNo - a.entryNo;
+      const idCmp = b.entryIdLabel.localeCompare(a.entryIdLabel, 'tr', {
+        numeric: true,
+      });
+      if (idCmp !== 0) return idCmp;
       return a.lineOrder - b.lineOrder;
     });
     return copy;

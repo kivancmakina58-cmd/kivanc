@@ -254,3 +254,20 @@ export function formatEntryId(
   const base = `${cleanPrefix}${entryNo}`;
   return withHash ? `#${base}` : base;
 }
+
+export function getVoucherKey(entryNo: number, idPrefix?: string): string {
+  return `${(idPrefix ?? '').trim()}::${entryNo}`;
+}
+
+export function getNextEntryNoForPrefix(
+  entries: { entryNo: number; idPrefix?: string }[],
+  idPrefix?: string,
+): number {
+  const targetPrefix = (idPrefix ?? '').trim();
+  let maxNo = 0;
+  for (const entry of entries) {
+    if ((entry.idPrefix ?? '').trim() !== targetPrefix) continue;
+    if (entry.entryNo > maxNo) maxNo = entry.entryNo;
+  }
+  return maxNo + 1;
+}

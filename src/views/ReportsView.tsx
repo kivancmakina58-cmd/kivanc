@@ -14,7 +14,12 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { formatEntryId, formatMonthLabel, formatNumber } from '../lib/format';
+import {
+  formatEntryId,
+  formatMonthLabel,
+  formatNumber,
+  getVoucherKey,
+} from '../lib/format';
 import {
   buildCombinedMuavinPdfData,
   exportMuavinLedgers,
@@ -268,7 +273,7 @@ const OTHER_MACHINE_CINS1 = 'Diğer Makina';
 function classifyJournalEntryGelirGider(
   entry: JournalEntry,
   apType: ChartAccountAPType | undefined,
-  vouchersWithEmbeddedVat: Set<number>,
+  vouchersWithEmbeddedVat: Set<string>,
   amountMode: 'kdvli' | 'kdvsiz' | 'kdv' = 'kdvli',
 ): { kind: 'income' | 'expense'; amount: number } | null {
   const code = entry.accountCode.trim();
@@ -280,7 +285,7 @@ function classifyJournalEntryGelirGider(
   // KDV'li veya KDV modunda fişteki 6xx/7xx satırlarında KDV tutulmadıysa ayrı 391/191 KDV satırlarını ekle
   if (
     (amountMode === 'kdvli' || amountMode === 'kdv') &&
-    !vouchersWithEmbeddedVat.has(entry.entryNo)
+    !vouchersWithEmbeddedVat.has(getVoucherKey(entry.entryNo, entry.idPrefix))
   ) {
     const standaloneVatAmt =
       amountMode === 'kdv'
@@ -865,6 +870,9 @@ export function ReportsView({
         const d = a.date.localeCompare(b.date);
         if (d !== 0) return d;
         if (a.entryNo !== b.entryNo) return a.entryNo - b.entryNo;
+        const pa = (a.idPrefix ?? '').trim();
+        const pb = (b.idPrefix ?? '').trim();
+        if (pa !== pb) return pa.localeCompare(pb, 'tr', { numeric: true });
         const oa = a.lineOrder ?? (a.ba === 'Borç' ? 0 : 1);
         const ob = b.lineOrder ?? (b.ba === 'Borç' ? 0 : 1);
         return oa - ob;
@@ -1268,7 +1276,7 @@ export function ReportsView({
 
   const gelirGiderReport = useMemo(() => {
     // KDV'li modda hangi fişlerde 6xx/7xx satırlarının kendi vatAmount alanında KDV taşındığını belirle
-    const vouchersWithEmbeddedVat = new Set<number>();
+    const vouchersWithEmbeddedVat = new Set<string>();
     if (summaryAmountMode === 'kdvli') {
       for (const e of journalEntries) {
         const code = e.accountCode.trim();
@@ -1277,7 +1285,7 @@ export function ReportsView({
           code.startsWith('7') ||
           chartAccountsByCode.get(code)?.apType === 'Gel/Gid';
         if (isIncomeExpenseLine && (e.vatAmount || 0) > 0.005) {
-          vouchersWithEmbeddedVat.add(e.entryNo);
+          vouchersWithEmbeddedVat.add(getVoucherKey(e.entryNo, e.idPrefix));
         }
       }
     }
@@ -1618,7 +1626,7 @@ export function ReportsView({
 
   // --- Gelir Gider Raporu Detay (KDV'li / KDV'siz Matrah / KDV) Computation ---
   const gelirGiderDetayReport = useMemo(() => {
-    const vouchersWithEmbeddedVat = new Set<number>();
+    const vouchersWithEmbeddedVat = new Set<string>();
     if (detayAmountMode === 'kdvli' || detayAmountMode === 'kdv') {
       for (const e of journalEntries) {
         const code = e.accountCode.trim();
@@ -1627,7 +1635,7 @@ export function ReportsView({
           code.startsWith('7') ||
           chartAccountsByCode.get(code)?.apType === 'Gel/Gid';
         if (isIncomeExpenseLine && (e.vatAmount || 0) > 0.005) {
-          vouchersWithEmbeddedVat.add(e.entryNo);
+          vouchersWithEmbeddedVat.add(getVoucherKey(e.entryNo, e.idPrefix));
         }
       }
     }
@@ -2188,7 +2196,7 @@ export function ReportsView({
       }
     }
 
-    const vouchersWithEmbeddedVat = new Set<number>();
+    const vouchersWithEmbeddedVat = new Set<string>();
     for (const e of journalEntries) {
       const code = e.accountCode.trim();
       const isIncomeExpenseLine =
@@ -2196,7 +2204,7 @@ export function ReportsView({
         code.startsWith('7') ||
         chartAccountsByCode.get(code)?.apType === 'Gel/Gid';
       if (isIncomeExpenseLine && (e.vatAmount || 0) > 0.005) {
-        vouchersWithEmbeddedVat.add(e.entryNo);
+        vouchersWithEmbeddedVat.add(getVoucherKey(e.entryNo, e.idPrefix));
       }
     }
 
