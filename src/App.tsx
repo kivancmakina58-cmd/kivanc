@@ -100,7 +100,11 @@ function AppContent() {
       // ignore storage errors
     }
     const targetOwnerId = activeGrant?.ownerId ?? user?.uid;
-    if (user && user.emailVerified && isMainOwner && targetOwnerId) {
+    const canSavePrefix =
+      isMainOwner ||
+      (Boolean(activeGrant?.allowedTabs.includes('settings')) &&
+        Boolean(activeGrant?.canEdit));
+    if (user && user.emailVerified && canSavePrefix && targetOwnerId) {
       return await saveWorkspaceMainOwnerIdPrefix(targetOwnerId, cleaned);
     }
     return cleaned;
@@ -253,7 +257,7 @@ function AppContent() {
     const validIds = new Set(ALL_NAV_TABS.map((t) => t.id));
     if (activeGrant) {
       const filtered = activeGrant.allowedTabs.filter((t) => {
-        if (t === 'settings' || !validIds.has(t)) return false;
+        if (!validIds.has(t)) return false;
         if (
           t === 'reports' &&
           Array.isArray(activeGrant.allowedReports) &&
@@ -267,6 +271,8 @@ function AppContent() {
     }
     return ALL_NAV_TABS.map((t) => t.id);
   }, [activeGrant]);
+
+  const canAccessSettings = isMainOwner || allowedTabs.includes('settings');
 
   const activeIdPrefix = useMemo(
     () =>
@@ -304,7 +310,7 @@ function AppContent() {
     workspaceOwnerId,
     Boolean(user && user.emailVerified && grantResolved && !isInactiveSubUser),
     provisionalTaxRate,
-    isMainOwner,
+    canAccessSettings,
   );
 
   const nextEntryNoForActivePrefix = useMemo(
@@ -407,7 +413,9 @@ function AppContent() {
               defaultVatRate={defaultVatRate}
               prefilledAccount={prefilledChartAccount}
               onClearPrefilledAccount={() => setPrefilledChartAccount(null)}
-              onOpenSettings={isMainOwner ? () => setActiveTab('settings') : undefined}
+              onOpenSettings={
+                canAccessSettings ? () => setActiveTab('settings') : undefined
+              }
               onToast={(msg) => setToast(msg)}
             />
           )}
@@ -472,11 +480,12 @@ function AppContent() {
             />
           )}
 
-          {activeTab === 'settings' && isMainOwner && (
+          {activeTab === 'settings' && canAccessSettings && (
             <SettingsView
               ownerId={effectiveOwnerId}
               userEmail={user.email ?? ''}
               isMainOwner={isMainOwner}
+              permissions={permissions}
               grants={data.subUserGrants}
               journalEntries={data.journalEntries}
               chartAccounts={data.chartAccounts}

@@ -133,7 +133,7 @@ export function useFinanceData(
   uid: string | null,
   verified: boolean,
   provisionalTaxRate = 25,
-  isMainOwner = true,
+  canAccessSettings = true,
 ) {
   const [rawMachines, setRawMachines] = useState<Machine[]>([]);
   const [caris, setCaris] = useState<Cari[]>([]);
@@ -213,7 +213,7 @@ export function useFinanceData(
       subscribe<JournalEntry>('journalEntries', setJournalEntries),
     ];
 
-    if (isMainOwner) {
+    if (canAccessSettings) {
       unsubs.push(subscribe<SubUserGrant>('subUserGrants', setSubUserGrants));
     } else {
       setSubUserGrants([]);
@@ -222,9 +222,9 @@ export function useFinanceData(
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [uid, verified, isMainOwner]);
+  }, [uid, verified, canAccessSettings]);
 
-  const expectedCount = isMainOwner ? 14 : 13;
+  const expectedCount = canAccessSettings ? 14 : 13;
   const loading =
     Boolean(uid && verified) && Object.keys(loadedFlags).length < expectedCount;
 

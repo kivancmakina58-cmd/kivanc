@@ -99,6 +99,49 @@ service cloud.firestore {
       );
     }
 
+    function canReadSettings(ownerId) {
+      return isVerified() && (
+        ownerId == request.auth.uid
+        || (
+          isActiveSubUser(ownerId)
+          && get(grantPath()).data.allowedTabs.hasAny(['settings'])
+        )
+      );
+    }
+
+    function canCreateSettings(ownerId) {
+      return isVerified() && (
+        ownerId == request.auth.uid
+        || (
+          isActiveSubUser(ownerId)
+          && get(grantPath()).data.allowedTabs.hasAny(['settings'])
+          && get(grantPath()).data.canCreate == true
+        )
+      );
+    }
+
+    function canEditSettings(ownerId) {
+      return isVerified() && (
+        ownerId == request.auth.uid
+        || (
+          isActiveSubUser(ownerId)
+          && get(grantPath()).data.allowedTabs.hasAny(['settings'])
+          && get(grantPath()).data.canEdit == true
+        )
+      );
+    }
+
+    function canDeleteSettings(ownerId) {
+      return isVerified() && (
+        ownerId == request.auth.uid
+        || (
+          isActiveSubUser(ownerId)
+          && get(grantPath()).data.allowedTabs.hasAny(['settings'])
+          && get(grantPath()).data.canDelete == true
+        )
+      );
+    }
+
     function canAdjustBalance(ownerId) {
       return isVerified() && (
         ownerId == request.auth.uid
@@ -550,18 +593,20 @@ service cloud.firestore {
     match /subUserGrants/{grantId} {
       allow get: if isVerified()
         && isValidEmailId(grantId)
-        && (grantId == myEmailLower() || (resource != null && existing().ownerId == request.auth.uid));
-      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        && (grantId == myEmailLower() || (resource != null && canReadSettings(existing().ownerId)));
+      allow list: if isVerified() && canReadSettings(existing().ownerId);
       allow create: if isVerified()
         && isValidEmailId(grantId)
         && isValidSubUserGrant(incoming(), grantId)
-        && incoming().ownerId == request.auth.uid
+        && canCreateSettings(incoming().ownerId)
+        && (incoming().ownerId == request.auth.uid || grantId != myEmailLower())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidEmailId(grantId)
         && isValidSubUserGrant(incoming(), grantId)
-        && existing().ownerId == request.auth.uid
+        && canEditSettings(existing().ownerId)
+        && (existing().ownerId == request.auth.uid || grantId != myEmailLower())
         && incoming().ownerId == existing().ownerId
         && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
@@ -573,7 +618,8 @@ service cloud.firestore {
         ]);
       allow delete: if isVerified()
         && isValidEmailId(grantId)
-        && existing().ownerId == request.auth.uid;
+        && canDeleteSettings(existing().ownerId)
+        && (existing().ownerId == request.auth.uid || grantId != myEmailLower());
     }
 
     match /machines/{machineId} {
@@ -965,18 +1011,18 @@ service cloud.firestore {
       allow get: if isVerified()
         && isValidId(settingsId)
         && (settingsId == request.auth.uid || isActiveSubUser(settingsId));
-      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && canReadSettings(existing().ownerId);
       allow create: if isVerified()
         && isValidId(settingsId)
-        && settingsId == request.auth.uid
+        && (settingsId == request.auth.uid || canEditSettings(settingsId) || canCreateSettings(settingsId))
         && isValidWorkspaceSetting(incoming(), settingsId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(settingsId)
-        && settingsId == request.auth.uid
+        && (settingsId == request.auth.uid || canEditSettings(settingsId))
         && isValidWorkspaceSetting(incoming(), settingsId)
-        && existing().ownerId == request.auth.uid
+        && existing().ownerId == settingsId
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
